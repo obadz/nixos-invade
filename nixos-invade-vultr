@@ -2,7 +2,7 @@
 
 set -Eeuo pipefail
 
-LOG=/tmp/nixos-invade.log
+LOG=/nixos-invade.log
 exec > >(tee -a "$LOG") 2>&1
 
 log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
@@ -46,7 +46,7 @@ if [[ -r /root/.ssh/authorized_keys ]]; then
 fi
 
 # Install nix
-log "Installing Nix and from the host distribution's package repositories."
+log "Installing Nix from the host distribution's package repositories."
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y nix-bin
 
@@ -75,8 +75,6 @@ if ((${#ssh_keys[@]})); then
 else
   log "No /root/.ssh/authorized_keys found; root SSH keys will not be configured."
 fi
-log "Target: NixOS $NIXOS_STATE_VERSION in /nixos; shared Nix store in /nix."
-log "Networking will use DHCP. Ensure provider console/recovery access is available before rebooting."
 
 cat > /nixos/etc/nixos/hardware-configuration.nix <<EOF
 # Written by nixos-invade; based on the shared-filesystem method in the NixOS Wiki.
@@ -211,7 +209,7 @@ log "NixOS has been installed in /nixos."
 log "EFI GRUB stub updated: $efi_grub_cfg now loads /nixos/boot/grub/grub.cfg."
 log "NixOS's GRUB menu includes an entry for the host distribution's /boot/grub/grub.cfg."
 log "Log: $LOG"
-log "Rebooting..."
 
 # Show time!
+log "Rebooting..."
 reboot

@@ -39,7 +39,7 @@ From NixOS's point of view:
 
 No partition is formatted or resized. The original distribution is not moved to `/old-root` or deleted; it remains available under `/host-distro` when NixOS is running.
 
-The script logs to `/tmp/nixos-invade.log`.
+The script logs to `/nixos-invade.log`.
 
 ## Provider-specific scripts
 
@@ -54,8 +54,8 @@ The script is intended to be downloaded and executed as root. The following Star
 ```bash
 #!/bin/sh
 export NIXOS_CHANNEL=nixos-26.11
-curl --proto '=https' --tlsv1.2 -fL "https://raw.githubusercontent.com/obadz/nixos-invade/refs/heads/master/nixos-invade-vultr" -o /tmp/nixos-invade \
-  && bash /tmp/nixos-invade
+curl --proto '=https' --tlsv1.2 -fL "https://raw.githubusercontent.com/obadz/nixos-invade/refs/heads/master/nixos-invade-vultr" -o /nixos-invade.sh \
+  && bash /nixos-invade.sh
 ```
 
 Read the script before running it. The defaults and supported layout are intentionally narrow.
