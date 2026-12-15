@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+LOG=/tmp/nixos-invade.log
+exec > >(tee -a "$LOG") 2>&1
+
+log() { printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
+die() { log "ERROR: $*"; exit 1; }
+
+NIXOS_CHANNEL=${NIXOS_CHANNEL:-nixos-26.11}
+[[ "$NIXOS_CHANNEL" =~ ^nixos-[0-9]{2}\.[0-9]{2}$ ]] || die "Invalid NIXOS_CHANNEL: $NIXOS_CHANNEL"
+NIXOS_STATE_VERSION=${NIXOS_CHANNEL#nixos-}
+
+# Checks
+[[ $EUID -eq 0 ]] || die "Run this script as root."
+command -v apt-get >/dev/null 2>&1 || die "apt-get is required."
+
+for cmd in date tee findmnt blkid mountpoint mount umount sed awk sort head; do
+  command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
+done
+
+[[ -d /sys/firmware/efi ]] || die "The VPS must be booted in UEFI mode."
+[[ -d /boot/efi ]] || die "/boot/efi does not exist."
+mountpoint -q /boot/efi || die "/boot/efi is not mounted."
+
+# Collect partition information
+root_fstype=$(findmnt -nro FSTYPE -T /)
+[[ "$root_fstype" == ext4 ]] || die "The host root filesystem is $root_fstype, not ext4."
+root_source=$(findmnt -nro SOURCE -T /)
+root_source=${root_source%%\[*}
+root_uuid=$(blkid -s UUID -o value "$root_source" 2>/dev/null || true)
+[[ -n "$root_uuid" ]] || die "Could not determine the host root filesystem UUID (source: $root_source)."
+
+esp_fstype=$(findmnt -nro FSTYPE -T /boot/efi)
+[[ "$esp_fstype" == vfat ]] || die "/boot/efi is $esp_fstype, not vfat."
+esp_source=$(findmnt -nro SOURCE -T /boot/efi)
+esp_source=${esp_source%%\[*}
+esp_uuid=$(blkid -s UUID -o value "$esp_source" 2>/dev/null || true)
+[[ -n "$esp_uuid" ]] || die "Could not determine the EFI partition UUID (source: $esp_source)."
+
+# Collect ssh public keys
+ssh_keys=()
+if [[ -r /root/.ssh/authorized_keys ]]; then
+  mapfile -t ssh_keys < <(awk 'NF && $1 !~ /^#/ { print }' /root/.ssh/authorized_keys)
+fi
+
+# Install nix
+log "Installing Nix and from the host distribution's package repositories."
+DEBIAN_FRONTEND=noninteractive apt-get install -y nix-bin
+
+command -v nix >/dev/null 2>&1 || die "nix was not installed."
+command -v nix-channel >/dev/null 2>&1 || die "nix-channel was not installed."
+command -v nix-build >/dev/null 2>&1 || die "nix-build was not installed."
+command -v nix-env >/dev/null 2>&1 || die "nix-env was not installed."
+command -v nix-shell >/dev/null 2>&1 || die "nix-shell was not installed."
+
+# Setup nix channels
+nix-channel --remove nixpkgs >/dev/null 2>&1 || true
+nix-channel --add "https://nixos.org/channels/$NIXOS_CHANNEL" nixos
+nix-channel --update
+NIXPKGS=/root/.nix-defexpr/channels/nixos
+[[ -d "$NIXPKGS" ]] || die "NixOS channel did not appear at $NIXPKGS."
+export NIX_PATH="nixpkgs=$NIXPKGS:nixos-config=/nixos/etc/nixos/configuration.nix"
+
+# Setup nix configuration
+mkdir -p /nixos/etc/nixos
+touch /nixos/etc/NIXOS
+
+log "Host root: $root_source (ext4 UUID $root_uuid)"
+log "EFI partition: $esp_source (UUID $esp_uuid), mounted at /boot/efi"
+if ((${#ssh_keys[@]})); then
+  log "Found ${#ssh_keys[@]} SSH public key(s) in /root/.ssh/authorized_keys."
+else
+  log "No /root/.ssh/authorized_keys found; root SSH keys will not be configured."
+fi
+log "Target: NixOS $NIXOS_STATE_VERSION in /nixos; shared Nix store in /nix."
+log "Networking will use DHCP. Ensure provider console/recovery access is available before rebooting."
+
+cat > /nixos/etc/nixos/hardware-configuration.nix <<EOF
+# Written by nixos-invade; based on the shared-filesystem method in the NixOS Wiki.
+{ ... }:
+
+let
+ root_uuid = "$root_uuid";
+ esp_uuid = "$esp_uuid";
+in
+{
+  boot.initrd.availableKernelModules = [
+    "ahci"
+    "xhci_pci"
+    "virtio_pci"
+    "sr_mod"
+    "virtio_blk"
+  ];
+
+  fileSystems."/" = {
+    device = "/dev/disk/by-uuid/\${root_uuid}";
+    fsType = "ext4";
+    options = [ "X-mount.subdir=/nixos" ];
+  };
+
+  fileSystems."/nix" = {
+    device = "/dev/disk/by-uuid/\${root_uuid}";
+    fsType = "ext4";
+    options = [ "X-mount.subdir=/nix" ];
+    neededForBoot = true;
+  };
+
+  fileSystems."/host-distro" = {
+    device = "/dev/disk/by-uuid/\${root_uuid}";
+    fsType = "ext4";
+  };
+
+  fileSystems."/boot/efi" = {
+    device = "/dev/disk/by-uuid/\${esp_uuid}";
+    fsType = "vfat";
+    options = [ "fmask=0077" "dmask=0077" ];
+  };
+
+  boot.loader.grub = {
+    enable = true;
+    # efiSupport = true;
+    devices = [ "nodev" ];
+    fsIdentifier = "provided"; # So that we can run switch-to-configuration boot from the host distro
+    storePath = "/nix/nix/store"; # Little hack because grub doesn't know about subdir
+    extraEntries = ''
+      menuentry "Host distribution" {
+        search --no-floppy --fs-uuid --set=root \${root_uuid}
+        configfile (\$root)/boot/grub/grub.cfg
+      }
+    '';
+  };
+
+  boot.loader.efi = {
+    canTouchEfiVariables = true;
+    efiSysMountPoint = "/boot/efi";
+  };
+
+  swapDevices = [ ];
+}
+EOF
+
+cat > /nixos/etc/nixos/configuration.nix <<EOF
+{ ... }:
+{
+  imports = [ ./hardware-configuration.nix ];
+
+  networking.useDHCP = true;
+  services.openssh.enable = true;
+  services.openssh.openFirewall = true;
+EOF
+
+nix_quote() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//\$\{/\\\$\{}
+  printf '"%s"' "$value"
+}
+
+if ((${#ssh_keys[@]})); then
+  cat >> /nixos/etc/nixos/configuration.nix <<'EOF'
+
+  users.users.root.openssh.authorizedKeys.keys = [
+EOF
+  for key in "${ssh_keys[@]}"; do
+    printf '    %s\n' "$(nix_quote "$key")" >> /nixos/etc/nixos/configuration.nix
+  done
+  cat >> /nixos/etc/nixos/configuration.nix <<'EOF'
+  ];
+EOF
+fi
+
+cat >> /nixos/etc/nixos/configuration.nix <<EOF
+
+  system.stateVersion = "$NIXOS_STATE_VERSION";
+}
+EOF
+
+# Build nixos
+log "Building the NixOS system closure."
+SYSTEM=$(nix-build '<nixpkgs/nixos>' -A system --no-out-link)
+[[ -x "$SYSTEM/bin/switch-to-configuration" ]] || die "NixOS build did not produce switch-to-configuration."
+nix-env --set "$SYSTEM" -p /nix/var/nix/profiles/system
+
+# Build nixos grub.cfg
+log "Generating NixOS GRUB configuration without installing or modifying the host GRUB configuration."
+mount --bind /nix /nixos/nix
+NIX_BIND_MOUNTED=1
+cleanup() {
+  if (( NIX_BIND_MOUNTED )); then
+    umount /nixos/nix || true
+  fi
+}
+trap cleanup EXIT
+nix-shell -p nixos-install-tools --command \
+  'nixos-enter --root /nixos --command "/nix/var/nix/profiles/system/bin/switch-to-configuration boot"'
+umount /nixos/nix
+NIX_BIND_MOUNTED=0
+
+# Point grub.cfg on the EFI drive to nixos
+. /etc/os-release
+efi_grub_cfg="/boot/efi/EFI/$ID/grub.cfg"
+[[ -f "$efi_grub_cfg" ]] || die "EFI GRUB config not found: $efi_grub_cfg"
+sed -i 's|^[[:space:]]*configfile .*|configfile ($root)/nixos/boot/grub/grub.cfg|' "$efi_grub_cfg"
+
+log "NixOS has been installed in /nixos."
+log "EFI GRUB stub updated: $efi_grub_cfg now loads /nixos/boot/grub/grub.cfg."
+log "NixOS's GRUB menu includes an entry for the host distribution's /boot/grub/grub.cfg."
+log "Log: $LOG"
+log "Rebooting..."
+
+# Show time!
+reboot
