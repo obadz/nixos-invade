@@ -186,6 +186,7 @@ nix-env --set "$SYSTEM" -p /nix/var/nix/profiles/system
 
 # Build nixos grub.cfg
 log "Generating NixOS GRUB configuration without installing or modifying the host GRUB configuration."
+mkdir -p /nixos/nix
 mount --bind /nix /nixos/nix
 NIX_BIND_MOUNTED=1
 cleanup() {

@@ -47,7 +47,9 @@ The tentative direction for this project is to maintain **one conversion script 
 
 ## Deploying on Vultr
 
-The script is intended to be downloaded and executed as root. For example:
+Distributions support: Debian, Ubuntu
+
+The script is intended to be downloaded and executed as root. The following Startup Script should have your VPS rebooted in about 5 minutes:
 
 ```bash
 #!/bin/sh
@@ -57,3 +59,11 @@ curl --proto '=https' --tlsv1.2 -fL "https://raw.githubusercontent.com/obadz/nix
 ```
 
 Read the script before running it. The defaults and supported layout are intentionally narrow.
+
+## Cleaning up the host distro
+
+```bash
+cd /host-root
+chattr -i etc/udev/rules.d/99-vultr-fix-virtio.rules usr/lib/sysctl.d/90-vultr.conf # On Vultr..
+rm -fr !(nix|nixos)
+```
