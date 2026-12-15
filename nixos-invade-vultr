@@ -47,6 +47,7 @@ fi
 
 # Install nix
 log "Installing Nix and from the host distribution's package repositories."
+apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y nix-bin
 
 command -v nix >/dev/null 2>&1 || die "nix was not installed."
