@@ -58,7 +58,7 @@ command -v nix-shell >/dev/null 2>&1 || die "nix-shell was not installed."
 
 # Setup nix channels
 nix-channel --remove nixpkgs >/dev/null 2>&1 || true
-nix-channel --add "https://nixos.org/channels/$NIXOS_CHANNEL" nixos
+nix-channel --add "https://channels.nixos.org/$NIXOS_CHANNEL" nixos
 nix-channel --update
 NIXPKGS=/root/.nix-defexpr/channels/nixos
 [[ -d "$NIXPKGS" ]] || die "NixOS channel did not appear at $NIXPKGS."
